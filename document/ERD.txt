@@ -1,0 +1,220 @@
+네, **간단한 MVP용 ERD 문서**로 작성해드릴게요.
+
+## ERD 문서: 사내 행사 응답 대시보드
+
+## 1. 설계 방향
+
+* DB: Supabase PostgreSQL
+* 목표: 행사별 응답 데이터를 저장하고, 부서·우선순위·응답 상태·행사 일자 기준으로 필터링
+* 로그인 없음
+* CSV 업로드 없음
+* 응답 데이터는 직접 INSERT
+
+---
+
+## 2. 핵심 엔티티
+
+| 엔티티          | 설명                       |
+| ------------ | ------------------------ |
+| departments  | 부서 정보                    |
+| events       | 워크샵, 교육, CEO 간담회 등 행사 정보 |
+| participants | 참석 대상자 정보                |
+| responses    | 행사별 응답 정보                |
+
+---
+
+## 3. Mermaid ERD
+
+```mermaid
+erDiagram
+    departments ||--o{ participants : has
+    events ||--o{ responses : has
+    participants ||--o{ responses : submits
+
+    departments {
+        uuid id PK
+        text name
+        timestamp created_at
+    }
+
+    events {
+        uuid id PK
+        text title
+        text event_type
+        date event_date
+        text description
+        timestamp created_at
+    }
+
+    participants {
+        uuid id PK
+        uuid department_id FK
+        text name
+        text email
+        text priority
+        timestamp created_at
+    }
+
+    responses {
+        uuid id PK
+        uuid event_id FK
+        uuid participant_id FK
+        text response_status
+        timestamp responded_at
+        timestamp created_at
+    }
+```
+
+---
+
+## 4. 테이블 상세
+
+## departments
+
+| 컬럼         | 타입        | 설명    |
+| ---------- | --------- | ----- |
+| id         | uuid      | 부서 ID |
+| name       | text      | 부서명   |
+| created_at | timestamp | 생성일   |
+
+---
+
+## events
+
+| 컬럼          | 타입        | 설명    |
+| ----------- | --------- | ----- |
+| id          | uuid      | 행사 ID |
+| title       | text      | 행사명   |
+| event_type  | text      | 행사 유형 |
+| event_date  | date      | 행사 일자 |
+| description | text      | 행사 설명 |
+| created_at  | timestamp | 생성일   |
+
+---
+
+## participants
+
+| 컬럼            | 타입        | 설명        |
+| ------------- | --------- | --------- |
+| id            | uuid      | 참석 대상자 ID |
+| department_id | uuid      | 소속 부서 ID  |
+| name          | text      | 이름        |
+| email         | text      | 이메일       |
+| priority      | text      | 우선순위      |
+| created_at    | timestamp | 생성일       |
+
+---
+
+## responses
+
+| 컬럼              | 타입        | 설명        |
+| --------------- | --------- | --------- |
+| id              | uuid      | 응답 ID     |
+| event_id        | uuid      | 행사 ID     |
+| participant_id  | uuid      | 참석 대상자 ID |
+| response_status | text      | 응답 상태     |
+| responded_at    | timestamp | 응답 시간     |
+| created_at      | timestamp | 생성일       |
+
+---
+
+## 5. 추천 상태값
+
+## priority
+
+| 값      | 의미              |
+| ------ | --------------- |
+| high   | 꼭 참석 확인이 필요한 대상 |
+| normal | 일반 대상           |
+| low    | 참고 대상           |
+
+## response_status
+
+| 값             | 의미  |
+| ------------- | --- |
+| attending     | 참석  |
+| not_attending | 불참  |
+| pending       | 미응답 |
+
+---
+
+## 6. 핵심 관계
+
+| 관계                           | 설명                     |
+| ---------------------------- | ---------------------- |
+| departments 1:N participants | 하나의 부서에는 여러 참석 대상자가 있음 |
+| events 1:N responses         | 하나의 행사에는 여러 응답이 있음     |
+| participants 1:N responses   | 한 사람은 여러 행사에 응답할 수 있음  |
+
+---
+
+## 7. 추천 인덱스
+
+```sql
+CREATE INDEX idx_participants_department_id
+ON participants(department_id);
+
+CREATE INDEX idx_responses_event_id
+ON responses(event_id);
+
+CREATE INDEX idx_responses_participant_id
+ON responses(participant_id);
+
+CREATE INDEX idx_responses_status
+ON responses(response_status);
+
+CREATE INDEX idx_events_event_date
+ON events(event_date);
+```
+
+---
+
+## 8. 주요 조회 예시
+
+## 부서별 참석률 조회
+
+```sql
+SELECT
+  d.name AS department_name,
+  COUNT(r.id) AS total_targets,
+  COUNT(*) FILTER (WHERE r.response_status = 'attending') AS attending_count,
+  ROUND(
+    COUNT(*) FILTER (WHERE r.response_status = 'attending')::decimal
+    / NULLIF(COUNT(r.id), 0) * 100,
+    1
+  ) AS attendance_rate
+FROM responses r
+JOIN participants p ON r.participant_id = p.id
+JOIN departments d ON p.department_id = d.id
+WHERE r.event_id = 'EVENT_ID'
+GROUP BY d.name;
+```
+
+## 미응답자 조회
+
+```sql
+SELECT
+  p.name,
+  p.email,
+  d.name AS department_name,
+  p.priority
+FROM responses r
+JOIN participants p ON r.participant_id = p.id
+JOIN departments d ON p.department_id = d.id
+WHERE r.event_id = 'EVENT_ID'
+  AND r.response_status = 'pending';
+```
+
+---
+
+## 9. MVP 기준 결론
+
+이 구조면 충분합니다.
+
+* 행사별 응답 관리 가능
+* 부서별 참석률 계산 가능
+* 미응답자 확인 가능
+* 우선순위 필터 가능
+* 행사 일자 기준 기간 필터 가능
+* Supabase에서 바로 구현하기 쉬움
+
